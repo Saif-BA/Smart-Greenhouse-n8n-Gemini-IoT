@@ -1,0 +1,26 @@
+# ==============================================================================
+# .gitignore for Smart Greenhouse AI Supervision (n8n + Gemini + TimescaleDB)
+# ==============================================================================
+
+# Environment variables & local secrets
+.env
+.env.*
+!.env.example
+
+# Node-RED runtime caches, credentials & installed packages
+nodered/data/.config.*
+nodered/data/flows_cred.json
+nodered/data/node_modules/
+nodered/data/package-lock.json
+
+# n8n / Docker local backups or SQLite files
+*.sqlite
+*.db
+*.log
+
+# IDE & OS metadata
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,438 @@
+{
+  "name": "Supervision Serre IoT",
+  "nodes": [
+    {
+      "parameters": {
+        "topics": "smart_greenhouse/capteurs",
+        "options": {
+          "jsonParseBody": true
+        }
+      },
+      "id": "node-mqtt-trigger",
+      "name": "MQTT Trigger",
+      "type": "n8n-nodes-base.mqttTrigger",
+      "typeVersion": 1,
+      "position": [
+        160,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const mqttRaw = $input.first().json;\nlet capteur = mqttRaw.message !== undefined ? mqttRaw.message : mqttRaw;\nif (typeof capteur === 'string') {\n  capteur = JSON.parse(capteur);\n}\n\nconst temperature = Number(capteur.temperature);\nconst humidite = Number(capteur.humidite);\n\nconst staticData = $getWorkflowStaticData('global');\nconst now = Date.now();\nconst METEO_TTL_MS = 15 * 60 * 1000;\nconst useMeteoCache = Boolean(\n  staticData.lastMeteoTime &&\n  staticData.lastMeteoData &&\n  (now - staticData.lastMeteoTime < METEO_TTL_MS)\n);\n\nreturn [{\n  json: {\n    temperature,\n    humidite,\n    useMeteoCache,\n    cachedMeteo: useMeteoCache ? staticData.lastMeteoData : null,\n    timestamp: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "node-code-cache-meteo",
+      "name": "Code Cache Meteo",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-meteo-cache-miss",
+              "leftValue": "={{ $json.useMeteoCache }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-if-cache-meteo",
+      "name": "If Cache Meteo",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        600,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.open-meteo.com/v1/forecast?latitude=33.57&longitude=-7.59&current=temperature_2m,relative_humidity_2m",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "id": "node-http-meteo",
+      "name": "HTTP Request Meteo",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        820,
+        180
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const base = $('Code Cache Meteo').first().json;\nconst staticData = $getWorkflowStaticData('global');\n\nlet temp_exterieure = null;\nlet humidite_exterieure = null;\n\nif (base.useMeteoCache && base.cachedMeteo) {\n  temp_exterieure = base.cachedMeteo.temp_exterieure;\n  humidite_exterieure = base.cachedMeteo.humidite_exterieure;\n} else {\n  const meteo = $input.first().json.current;\n  if (meteo && meteo.temperature_2m !== undefined) {\n    temp_exterieure = Number(meteo.temperature_2m);\n    humidite_exterieure = meteo.relative_humidity_2m !== undefined ? Number(meteo.relative_humidity_2m) : null;\n    staticData.lastMeteoTime = Date.now();\n    staticData.lastMeteoData = { temp_exterieure, humidite_exterieure };\n  } else if (staticData.lastMeteoData) {\n    temp_exterieure = staticData.lastMeteoData.temp_exterieure;\n    humidite_exterieure = staticData.lastMeteoData.humidite_exterieure;\n  }\n}\n\nconst prompt = [\n  \"Tu es un assistant agronome qui supervise une serre connectée.\",\n  \"Analyse les mesures suivantes et décide s'il faut activer la ventilation (relais ON ou OFF).\",\n  `- Température intérieure : ${base.temperature} °C`,\n  `- Humidité intérieure : ${base.humidite} %`,\n  `- Température extérieure : ${temp_exterieure !== null ? temp_exterieure + ' °C' : 'indisponible'}`,\n  `- Humidité extérieure : ${humidite_exterieure !== null ? humidite_exterieure + ' %' : 'indisponible'}`,\n  \"Règles : active la ventilation (ON) si la température intérieure est trop élevée (ex: > 28 °C) ou si l'humidité est excessive et que l'air extérieur aide à réguler la serre ; sinon garde OFF.\",\n  \"Réponds uniquement en JSON valide avec les champs 'etat_relais' ('ON' ou 'OFF') et 'justification' (une phrase courte et claire en français).\"\n].join('\\n');\n\nconst geminiBody = {\n  contents: [\n    {\n      parts: [{ text: prompt }]\n    }\n  ],\n  generationConfig: {\n    temperature: 0.1,\n    responseMimeType: \"application/json\",\n    responseSchema: {\n      type: \"object\",\n      properties: {\n        etat_relais: {\n          type: \"string\",\n          enum: [\"ON\", \"OFF\"]\n        },\n        justification: {\n          type: \"string\"\n        }\n      },\n      required: [\"etat_relais\", \"justification\"]\n    }\n  }\n};\n\nreturn [{\n  json: {\n    temperature: base.temperature,\n    humidite: base.humidite,\n    temp_exterieure,\n    humidite_exterieure,\n    geminiBody,\n    timestamp: base.timestamp\n  }\n}];"
+      },
+      "id": "node-code-prompt",
+      "name": "Code Fusion et Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1040,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const base = $input.first().json;\nconst staticData = $getWorkflowStaticData('global');\nconst now = Date.now();\nconst LLM_TTL_MS = 5 * 60 * 1000;\nconst SEUIL_TEMP = 28;\n\nconst hasCache = Boolean(\n  staticData.lastLlmTime &&\n  staticData.lastLlmTemp !== undefined &&\n  staticData.lastEtat &&\n  staticData.lastJustification\n);\n\nlet appelerLLM = false;\nif (!hasCache) {\n  appelerLLM = true;\n} else {\n  const deltaT = Math.abs(base.temperature - staticData.lastLlmTemp);\n  const franchissementSeuil =\n    (staticData.lastLlmTemp <= SEUIL_TEMP && base.temperature > SEUIL_TEMP) ||\n    (staticData.lastLlmTemp > SEUIL_TEMP && base.temperature <= SEUIL_TEMP);\n  const expire = (now - staticData.lastLlmTime) >= LLM_TTL_MS;\n\n  appelerLLM = deltaT >= 1.0 || franchissementSeuil || expire;\n}\n\nreturn [{\n  json: {\n    ...base,\n    appelerLLM\n  }\n}];"
+      },
+      "id": "node-code-filtre-quota",
+      "name": "Code Filtre Quota",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1260,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-appeler-llm",
+              "leftValue": "={{ $json.appelerLLM }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-if-appeler-llm",
+      "name": "If Appeler LLM",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.geminiBody) }}",
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "id": "node-http-gemini",
+      "name": "HTTP Request Gemini",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1700,
+        180
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const base = $('Code Filtre Quota').first().json;\nconst geminiOut = $input.first().json || {};\nconst staticData = $getWorkflowStaticData('global');\nconst now = Date.now();\n\nconst SEUIL_TEMP = 28;\nlet etat_relais = null;\nlet decision_llm = null;\nlet source_decision = 'LLM';\n\ntry {\n  const rawText = geminiOut.candidates?.[0]?.content?.parts?.[0]?.text;\n  if (rawText) {\n    const cleaned = rawText.replace(/^```json\\s*/i, '').replace(/```$/i, '').trim();\n    const parsed = JSON.parse(cleaned);\n    const candEtat = String(parsed.etat_relais || '').trim().toUpperCase();\n    const candJustif = String(parsed.justification || '').trim();\n    if ((candEtat === 'ON' || candEtat === 'OFF') && candJustif.length > 0) {\n      etat_relais = candEtat;\n      decision_llm = `[LLM] ${candJustif}`;\n      // Mise à jour du cache uniquement si la réponse provient bien du LLM\n      staticData.lastLlmTime = now;\n      staticData.lastLlmTemp = base.temperature;\n      staticData.lastEtat = candEtat;\n      staticData.lastJustification = candJustif;\n    }\n  }\n} catch (e) {\n  // Echec de parsing JSON : bascule sur le seuil de secours\n}\n\nif (!etat_relais) {\n  source_decision = 'SECOURS';\n  const depassement = base.temperature > SEUIL_TEMP;\n  etat_relais = depassement ? 'ON' : 'OFF';\n  decision_llm = depassement\n    ? '[SECOURS] Seuil 28 °C dépassé : ventilation ON'\n    : '[SECOURS] Température normale (≤ 28 °C) : relais OFF';\n}\n\nconst alerte = etat_relais === 'ON';\n\n// Anti-spam e-mail : envoi au passage en alerte ou max toutes les 5 minutes\nconst lastAlert = staticData.lastAlertTime || 0;\nconst shouldSendEmail = alerte && (staticData.lastState !== 'ON' || (now - lastAlert > 5 * 60 * 1000));\nif (shouldSendEmail) {\n  staticData.lastAlertTime = now;\n}\nstaticData.lastState = etat_relais;\n\nreturn [{\n  json: {\n    temperature: base.temperature,\n    humidite: base.humidite,\n    temp_exterieure: base.temp_exterieure,\n    humidite_exterieure: base.humidite_exterieure,\n    etat_relais,\n    alerte,\n    shouldSendEmail,\n    decision_llm,\n    source_decision,\n    timestamp: base.timestamp\n  }\n}];"
+      },
+      "id": "node-code-decision",
+      "name": "Code Decision et Secours",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const base = $input.first().json;\nconst staticData = $getWorkflowStaticData('global');\nconst now = Date.now();\n\nconst etat_relais = staticData.lastEtat || (base.temperature > 28 ? 'ON' : 'OFF');\nconst justif = staticData.lastJustification || 'Décision précédente réutilisée';\nconst decision_llm = `[CACHE] ${justif}`;\nconst source_decision = 'CACHE';\nconst alerte = etat_relais === 'ON';\n\n// Anti-spam e-mail identique\nconst lastAlert = staticData.lastAlertTime || 0;\nconst shouldSendEmail = alerte && (staticData.lastState !== 'ON' || (now - lastAlert > 5 * 60 * 1000));\nif (shouldSendEmail) {\n  staticData.lastAlertTime = now;\n}\nstaticData.lastState = etat_relais;\n\nreturn [{\n  json: {\n    temperature: base.temperature,\n    humidite: base.humidite,\n    temp_exterieure: base.temp_exterieure,\n    humidite_exterieure: base.humidite_exterieure,\n    etat_relais,\n    alerte,\n    shouldSendEmail,\n    decision_llm,\n    source_decision,\n    timestamp: base.timestamp\n  }\n}];"
+      },
+      "id": "node-code-reutiliser-cache",
+      "name": "Code Reutiliser Cache",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO serre_mesures (temperature, humidite, temp_exterieure, humidite_exterieure, etat_relais, decision_llm) VALUES ($1, $2, $3, $4, $5, $6);",
+        "options": {
+          "queryReplacement": "={{ [$json.temperature, $json.humidite, $json.temp_exterieure, $json.humidite_exterieure, $json.etat_relais, $json.decision_llm] }}"
+        }
+      },
+      "id": "node-postgres-insert",
+      "name": "Postgres TimescaleDB",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2200,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "topic": "smart_greenhouse/relais",
+        "sendInputData": false,
+        "message": "={{ $json.etat_relais }}",
+        "options": {}
+      },
+      "id": "node-mqtt-publish",
+      "name": "MQTT Commande Relais",
+      "type": "n8n-nodes-base.mqtt",
+      "typeVersion": 1,
+      "position": [
+        2200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-alerte-email",
+              "leftValue": "={{ $json.shouldSendEmail }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-if-alerte",
+      "name": "If Alerte Email",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "greenhouse@iot.local",
+        "toEmail": "operator@iot.local",
+        "subject": "=Alerte Serre : {{ $json.temperature }} °C (Relais {{ $json.etat_relais }})",
+        "emailFormat": "html",
+        "html": "=<h2>Alerte Serre Connectée</h2>\n<ul>\n  <li><b>Température serre :</b> {{ $json.temperature }} °C</li>\n  <li><b>Humidité serre :</b> {{ $json.humidite }} %</li>\n  <li><b>Température extérieure :</b> {{ $json.temp_exterieure }} °C</li>\n  <li><b>Humidité extérieure :</b> {{ $json.humidite_exterieure }} %</li>\n  <li><b>Action déclenchée :</b> Relais {{ $json.etat_relais }} ({{ $json.source_decision }})</li>\n  <li><b>Décision IA :</b> {{ $json.decision_llm }}</li>\n  <li><b>Horodatage :</b> {{ $json.timestamp }}</li>\n</ul>",
+        "options": {}
+      },
+      "id": "node-send-email",
+      "name": "Send Email Alerte",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2460,
+        440
+      ]
+    }
+  ],
+  "connections": {
+    "MQTT Trigger": {
+      "main": [
+        [
+          {
+            "node": "Code Cache Meteo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code Cache Meteo": {
+      "main": [
+        [
+          {
+            "node": "If Cache Meteo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If Cache Meteo": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request Meteo",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code Fusion et Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request Meteo": {
+      "main": [
+        [
+          {
+            "node": "Code Fusion et Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code Fusion et Prompt": {
+      "main": [
+        [
+          {
+            "node": "Code Filtre Quota",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code Filtre Quota": {
+      "main": [
+        [
+          {
+            "node": "If Appeler LLM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If Appeler LLM": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code Reutiliser Cache",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request Gemini": {
+      "main": [
+        [
+          {
+            "node": "Code Decision et Secours",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code Decision et Secours": {
+      "main": [
+        [
+          {
+            "node": "Postgres TimescaleDB",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "MQTT Commande Relais",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "If Alerte Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code Reutiliser Cache": {
+      "main": [
+        [
+          {
+            "node": "Postgres TimescaleDB",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "MQTT Commande Relais",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "If Alerte Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If Alerte Email": {
+      "main": [
+        [
+          {
+            "node": "Send Email Alerte",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
