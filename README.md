@@ -44,9 +44,30 @@ flowchart LR
 
 ---
 
+## 📸 Live System Demo
+
+### 1. n8n AI Orchestration Workflow (MQTT → Weather → Gemini → TimescaleDB)
+![n8n AI Orchestration Workflow](assets/n8n_workflow.png)
+
+### 2. Grafana Analytics & Gemini LLM Decision Log
+![Grafana Dashboard and AI Decision Log](assets/grafana_dashboard.png)
+
+### 3. Node-RED Real-Time Gauges & Manual Override
+![Node-RED Real-Time Dashboard](assets/nodered_dashboard.png)
+
+### 4. Wokwi ESP32 + DHT22 + Relay Simulation
+![Wokwi ESP32 Hardware Simulation](assets/wokwi_simulation.png)
+
+---
+
 ## 📂 Repository Structure
 
 ```text
+├── assets/                                    # Verified live execution screenshots
+│   ├── n8n_workflow.png
+│   ├── grafana_dashboard.png
+│   ├── nodered_dashboard.png
+│   └── wokwi_simulation.png
 ├── docker-compose.yml                         # Orchestrates TimescaleDB, n8n, Node-RED, Grafana & Mailpit
 ├── .env.example                               # Environment variable template for DB & Grafana credentials
 ├── db/
